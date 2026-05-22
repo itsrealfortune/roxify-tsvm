@@ -8,20 +8,19 @@ import { getCommandNames } from "../node_modules/typescript-virtual-container/di
 import { applyUserSwitch, makeDefaultEnv, runCommand, userHome } from "../node_modules/typescript-virtual-container/dist/commands/runtime";
 import { NanoEditor } from "../node_modules/typescript-virtual-container/dist/modules/nanoEditor";
 import { PacmanGame } from "../node_modules/typescript-virtual-container/dist/modules/pacmanGame";
-import { buildLoginBanner } from "../node_modules/typescript-virtual-container/dist/SSHMimic/loginBanner";
-import { buildPrompt } from "../node_modules/typescript-virtual-container/dist/SSHMimic/prompt";
+import { buildLoginBanner } from "../node_modules/typescript-virtual-container/dist/modules/SSHMimic/loginBanner";
+import { buildPrompt } from "../node_modules/typescript-virtual-container/dist/modules/SSHMimic/prompt";
+import { VirtualShell } from "../node_modules/typescript-virtual-container/dist/modules/VirtualShell";
 import type { CommandResult, PasswordChallenge, SudoChallenge } from "../node_modules/typescript-virtual-container/dist/types/commands";
-import type { ShellStream } from "../node_modules/typescript-virtual-container/dist/types/streams";
 import { getFlag, getOptionString } from "../node_modules/typescript-virtual-container/dist/utils/argv";
 import { listPathCompletions, loadHistory, readLastLogin, saveHistory, writeLastLogin } from "../node_modules/typescript-virtual-container/dist/utils/shellSession";
-import { VirtualShell } from "../node_modules/typescript-virtual-container/dist/VirtualShell";
 
 // ── CLI args ──────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
 
 if (getFlag(argv, "--version") || getFlag(argv, "-V")) {
-	process.stdout.write("self-standalone 1.5.11\n");
+	process.stdout.write("self-standalone 1.6.0\n");
 	process.exit(0);
 }
 
@@ -73,8 +72,8 @@ const virtualShell = new VirtualShell(hostname, undefined, {
 
 // ── VFS helpers ───────────────────────────────────────────────────────────────
 
-async function flushVfs(): Promise<void> {
-	await virtualShell.vfs.stopAutoFlush();
+function flushVfs(): void {
+	virtualShell.vfs.stopAutoFlush();
 }
 
 // ── Tab completion ────────────────────────────────────────────────────────────
@@ -96,7 +95,7 @@ function makeCompleter(getState: () => { cwd: string }) {
 
 function askHiddenQuestion(rl: Interface, promptText: string): Promise<string> {
 	return new Promise((resolve) => {
-		if (!stdin.isTTY || !stdout.isTTY) {
+		if (!(stdin.isTTY && stdout.isTTY)) {
 			rl.question(promptText, resolve);
 			return;
 		}
@@ -106,7 +105,7 @@ function askHiddenQuestion(rl: Interface, promptText: string): Promise<string> {
 
 		const cleanup = (): void => {
 			stdin.off("data", onData);
-			if (!wasRawMode) stdin.setRawMode(false);
+			if (!wasRawMode) { stdin.setRawMode(false); }
 		};
 
 		const finish = (value: string): void => {
@@ -118,16 +117,16 @@ function askHiddenQuestion(rl: Interface, promptText: string): Promise<string> {
 		const onData = (chunk: Buffer): void => {
 			const input = chunk.toString("utf8");
 			for (let i = 0; i < input.length; i += 1) {
-				const ch = input[i]!;
+				const ch = input.charAt(i);
 				if (ch === "\r" || ch === "\n") { finish(buffer); return; }
 				if (ch === "" || ch === "\b") { buffer = buffer.slice(0, -1); continue; }
-				if (ch >= " ") buffer += ch;
+				if (ch >= " ") { buffer += ch; }
 			}
 		};
 
 		rl.pause();
 		stdout.write(promptText);
-		if (!wasRawMode) stdin.setRawMode(true);
+		if (!wasRawMode) { stdin.setRawMode(true); }
 		stdin.resume();
 		stdin.on("data", onData);
 	});
@@ -164,13 +163,13 @@ virtualShell.addCommand("demo", [], () => ({
 	exitCode: 0,
 }));
 
+// ── Roxify command (PNG encoder/decoder) ─────────────────────────────────────
 virtualShell.addCommand("roxify", ["<subcommand>", "<args...>"], roxifyCommand.run);
-
 
 // ── Main shell ────────────────────────────────────────────────────────────────
 
 async function runReadlineShell(): Promise<void> {
-	await virtualShell.ensureInitialized();
+	virtualShell.ensureInitialized();
 
 	const selectedUser = initialUser.trim() || "root";
 	if (virtualShell.users.getPasswordHash(selectedUser) === null) {
@@ -185,7 +184,7 @@ async function runReadlineShell(): Promise<void> {
 	const readmePath = `${homePath}/README.txt`;
 	if (!virtualShell.vfs.exists(readmePath)) {
 		virtualShell.vfs.writeFile(readmePath, `Welcome to ${hostname}\n`);
-		await virtualShell.vfs.stopAutoFlush();
+		virtualShell.vfs.stopAutoFlush();
 	}
 
 	const shellEnv = makeDefaultEnv(selectedUser, hostname);
@@ -211,27 +210,36 @@ async function runReadlineShell(): Promise<void> {
 		completer: makeCompleter(() => ({ cwd })),
 	});
 
-	const rlWithHistory = rl as Interface & { history: string[] };
-	rlWithHistory.history = [...history].reverse();
+	// Inject history into readline's internal history array.
+	// readline exposes `history` as a public property in Node.js but it's not in the TS types.
+	const rlRecord = rl as unknown as Record<string, string[] | undefined>;
+	if ("history" in rlRecord) {
+		rlRecord.history = [...history].reverse();
+	}
 
 	// Intercept Ctrl+D at the readline level: when inside a nested session,
 	// pop the session stack and re-prompt instead of closing readline.
 	{
-		type RlInternal = { _ttyWrite: (s: string, key: { ctrl?: boolean; name?: string } | null) => void; line: string };
-		const rlI = rl as unknown as RlInternal;
-		const orig = rlI._ttyWrite.bind(rl);
-		rlI._ttyWrite = (s, key) => {
-			if (key?.ctrl && key?.name === "d" && rlI.line === "" && sessionStack.length > 0) {
+		const rlRecord2 = rl as unknown as Record<string, unknown>;
+		const ttyWrite = rlRecord2._ttyWrite as ((s: string, key: { ctrl?: boolean; name?: string } | null) => void) | undefined;
+		if (ttyWrite === undefined) { return; }
+		const orig = ttyWrite.bind(rl);
+		rlRecord2._ttyWrite = (s: string, key: { ctrl?: boolean; name?: string } | null) => {
+			const line = rlRecord2.line as string;
+			if (key?.ctrl && key?.name === "d" && line === "" && sessionStack.length > 0) {
 				stdout.write("^D\n");
-				const prev = sessionStack.pop()!;
+				const prev = sessionStack.pop();
+				if (prev === undefined) { return; }
 				authUser = prev.authUser;
 				cwd = prev.cwd;
 				shellEnv.vars.USER = authUser;
 				shellEnv.vars.LOGNAME = authUser;
 				shellEnv.vars.HOME = userHome(authUser);
 				shellEnv.vars.PWD = cwd;
+				shellEnv.vars.PS1 = makeDefaultEnv(authUser, hostname).vars.PS1 ?? "";
 				stdout.write("logout\n");
-				void flushVfs().then(() => { prompt(); });
+				void flushVfs();
+				prompt();
 				return;
 			}
 			orig(s, key);
@@ -243,10 +251,9 @@ async function runReadlineShell(): Promise<void> {
 	function startNanoEditor(
 		targetPath: string,
 		initialContent: string,
-		_tempPath: string,
 	): Promise<void> {
 		return new Promise<void>((resolve) => {
-			const stream: ShellStream = {
+			const stream: import("../node_modules/typescript-virtual-container/dist/types/streams").ShellStream = {
 				write: (data: string) => { stdout.write(data); },
 				exit: () => undefined,
 				end: () => undefined,
@@ -259,11 +266,11 @@ async function runReadlineShell(): Promise<void> {
 			// Store them to restore later — this is safer than rl.pause()/resume()
 			// which leaves readline's internal state machine in a broken position.
 			const stdinListeners = stdin.listeners("data") as ((chunk: Buffer) => void)[];
-			for (const l of stdinListeners) stdin.off("data", l);
+			for (const l of stdinListeners) { stdin.off("data", l); }
 
 			// Also steal the "keypress" listeners readline attaches for raw key events.
 			const keypressListeners = stdin.listeners("keypress") as ((...args: unknown[]) => void)[];
-			for (const l of keypressListeners) stdin.off("keypress", l);
+			for (const l of keypressListeners) { stdin.off("keypress", l); }
 
 			function cleanup(): void {
 				process.off("SIGWINCH", onResize);
@@ -274,8 +281,8 @@ async function runReadlineShell(): Promise<void> {
 				// readline re-enables raw mode itself when it resumes — calling
 				// setRawMode(false) here leaves stdin in cooked mode and causes
 				// escape sequences to print as literal text.
-				for (const l of stdinListeners) stdin.on("data", l);
-				for (const l of keypressListeners) stdin.on("keypress", l);
+				for (const l of stdinListeners) { stdin.on("data", l); }
+				for (const l of keypressListeners) { stdin.on("keypress", l); }
 
 				// Reset terminal visual state only (cursor, SGR).
 				stdout.write("\x1b[?25h\x1b[0m");
@@ -293,13 +300,17 @@ async function runReadlineShell(): Promise<void> {
 				content: initialContent,
 				filename: path.posix.basename(targetPath),
 				onSave: (content) => {
-					virtualShell.writeFileAsUser(authUser, targetPath, content);
+					const uid = virtualShell.users.getUid(authUser);
+					const gid = virtualShell.users.getGid(authUser);
+					virtualShell.vfs.writeFile(targetPath, content, {}, uid, gid);
 					void flushVfs();
 				},
 				onExit: (reason, content) => {
 					cleanup();
 					if (reason === "saved") {
-						virtualShell.writeFileAsUser(authUser, targetPath, content);
+						const uid = virtualShell.users.getUid(authUser);
+						const gid = virtualShell.users.getGid(authUser);
+						virtualShell.vfs.writeFile(targetPath, content, {}, uid, gid);
 						void flushVfs();
 					}
 					resolve();
@@ -325,7 +336,7 @@ async function runReadlineShell(): Promise<void> {
 
 	function startPacmanGame(): Promise<void> {
 		return new Promise<void>((resolve) => {
-			const stream: ShellStream = {
+			const stream: import("../node_modules/typescript-virtual-container/dist/types/streams").ShellStream = {
 				write: (data: string) => { stdout.write(data); },
 				exit: () => undefined,
 				end: () => undefined,
@@ -336,22 +347,22 @@ async function runReadlineShell(): Promise<void> {
 
 			// Steal stdin listeners from readline so game gets raw input
 			const stdinListeners = stdin.listeners("data") as ((chunk: Buffer) => void)[];
-			for (const l of stdinListeners) stdin.off("data", l);
+			for (const l of stdinListeners) { stdin.off("data", l); }
 			const keypressListeners = stdin.listeners("keypress") as ((...args: unknown[]) => void)[];
-			for (const l of keypressListeners) stdin.off("keypress", l);
+			for (const l of keypressListeners) { stdin.off("keypress", l); }
 
 			function cleanup(): void {
 				process.off("SIGWINCH", onResize);
 				process.off("SIGINT", onSigint);
 				stdin.off("data", forwardInput);
-				for (const l of stdinListeners) stdin.on("data", l);
-				for (const l of keypressListeners) stdin.on("keypress", l);
+				for (const l of stdinListeners) { stdin.on("data", l); }
+				for (const l of keypressListeners) { stdin.on("keypress", l); }
 				stdout.write("\x1b[?25h\x1b[0m");
 				rl.resume();
 				resolve();
 			}
 
-			if (stdin.isTTY) stdin.setRawMode(true);
+			if (stdin.isTTY) { stdin.setRawMode(true); }
 			stdin.resume();
 
 			const game = new PacmanGame({
@@ -388,7 +399,6 @@ async function runReadlineShell(): Promise<void> {
 			let promptText = challenge.prompt;
 			while (true) {
 				const typed = await askHiddenQuestion(rl, promptText);
-				// @ts-expect-error - result can be CommandResult or null, but handleCommandResult only accepts CommandResult. This is a bit awkward but avoids duplicating the sudo password logic inside handleCommandResult.
 				const step = await challenge.onPassword(typed, virtualShell);
 				if (step.result === null) {
 					promptText = step.nextPrompt ?? promptText;
@@ -440,7 +450,7 @@ async function runReadlineShell(): Promise<void> {
 
 		switch (challenge.action) {
 			case "passwd":
-				await virtualShell.users.setPassword(challenge.targetUsername, first);
+				virtualShell.users.setPassword(challenge.targetUsername, first);
 				stdout.write("passwd: password updated successfully\n");
 				break;
 			case "adduser":
@@ -448,11 +458,11 @@ async function runReadlineShell(): Promise<void> {
 					process.stderr.write("adduser: missing username\n");
 					return;
 				}
-				await virtualShell.users.addUser(challenge.newUsername, first);
+				virtualShell.users.addUser(challenge.newUsername, first);
 				stdout.write(`adduser: user '${challenge.newUsername}' created\n`);
 				break;
 			case "deluser":
-				await virtualShell.users.deleteUser(challenge.targetUsername);
+				virtualShell.users.deleteUser(challenge.targetUsername);
 				stdout.write(`Removing user '${challenge.targetUsername}' ...\ndeluser: done.\n`);
 				break;
 			case "su":
@@ -464,6 +474,8 @@ async function runReadlineShell(): Promise<void> {
 				shellEnv.vars.HOME = userHome(authUser);
 				shellEnv.vars.PWD = cwd;
 				break;
+			default:
+				break;
 		}
 	}
 
@@ -472,7 +484,6 @@ async function runReadlineShell(): Promise<void> {
 			await startNanoEditor(
 				result.openEditor.targetPath,
 				result.openEditor.initialContent,
-				result.openEditor.tempPath,
 			);
 			prompt();
 			return;
@@ -518,20 +529,21 @@ async function runReadlineShell(): Promise<void> {
 		}
 
 		if (result.closeSession) {
-			await flushVfs();
-			if (sessionStack.length > 0) {
-				const prev = sessionStack.pop()!;
+			flushVfs();
+			const prev = sessionStack.pop();
+			if (prev === undefined) {
+				rl.close();
+				process.exit(result.exitCode ?? 0);
+			} else {
 				authUser = prev.authUser;
 				cwd = prev.cwd;
 				shellEnv.vars.USER = authUser;
 				shellEnv.vars.LOGNAME = authUser;
 				shellEnv.vars.HOME = userHome(authUser);
 				shellEnv.vars.PWD = cwd;
+				shellEnv.vars.PS1 = makeDefaultEnv(authUser, hostname).vars.PS1 ?? "";
 				stdout.write("logout\n");
 				// resume prompt handled by caller
-			} else {
-				rl.close();
-				process.exit(result.exitCode ?? 0);
 			}
 		}
 	}
@@ -539,7 +551,7 @@ async function runReadlineShell(): Promise<void> {
 	// ── Prompt helper ──────────────────────────────────────────────────────────
 
 	const renderPrompt = (): string => {
-		if (shellEnv.vars.PS1) return buildPrompt(authUser, hostname, "", shellEnv.vars.PS1, cwd, true);
+		if (shellEnv.vars.PS1) { return buildPrompt(authUser, hostname, "", shellEnv.vars.PS1, cwd, true); }
 		const cwdLabel = cwd === userHome(authUser) ? "~" : basename(cwd) || "/";
 		return buildPrompt(authUser, hostname, cwdLabel, undefined, undefined, true);
 	};
@@ -568,18 +580,18 @@ async function runReadlineShell(): Promise<void> {
 
 	// Source login/rc files so PS1, aliases, exports are applied before first prompt.
 	for (const rcPath of ["/etc/environment", `${userHome(authUser)}/.profile`, `${userHome(authUser)}/.bashrc`]) {
-		if (!virtualShell.vfs.exists(rcPath)) continue;
+		if (!virtualShell.vfs.exists(rcPath)) { continue; }
 		for (const raw of virtualShell.vfs.readFile(rcPath).split("\n")) {
 			const l = raw.trim();
-			if (!l || l.startsWith("#")) continue;
+			if (!l || l.startsWith("#")) { continue; }
 			try {
 				const r = await runCommand(l, authUser, hostname, "shell", cwd, virtualShell, undefined, shellEnv);
-				if (r.stdout) stdout.write(r.stdout);
+				if (r.stdout) { stdout.write(r.stdout); }
 			} catch { /* ignore */ }
 		}
 	}
 
-	await flushVfs();
+	flushVfs();
 
 	// ── Event-driven line handler (enables completer) ──────────────────────────
 	//
@@ -592,7 +604,7 @@ async function runReadlineShell(): Promise<void> {
 	let busy = false;
 
 	rl.on("line", async (inputLine: string) => {
-		if (busy) return;
+		if (busy) { return; }
 		busy = true;
 		rl.pause();
 
@@ -601,10 +613,10 @@ async function runReadlineShell(): Promise<void> {
 			// ignoredups: skip consecutive duplicates
 			if (history.at(-1) !== inputLine) {
 				history.push(inputLine);
-				if (history.length > 500) history = history.slice(history.length - 500);
+				if (history.length > 500) { history = history.slice(history.length - 500); }
 				saveHistory(virtualShell.vfs, authUser, history);
 			}
-			rlWithHistory.history = [...history].reverse();
+			rlRecord.history = [...history].reverse();
 		}
 
 		const result = await runCommand(
@@ -618,7 +630,7 @@ async function runReadlineShell(): Promise<void> {
 			shellEnv,
 		);
 		await handleCommandResult(result);
-		await flushVfs();
+		flushVfs();
 
 		busy = false;
 		rl.resume();
@@ -632,21 +644,19 @@ async function runReadlineShell(): Promise<void> {
 	});
 
 	rl.on("close", () => {
-		if (sessionStack.length > 0) {
+		const prev = sessionStack.pop();
+		if (prev === undefined) {
+			void flushVfs(); 
+			console.log("");
+			process.exit(0);
+		} else {
 			// Ctrl+D inside a su session: pop back to outer user then exit cleanly.
 			// Readline is already closed at this point so we can't re-prompt;
 			// just flush and exit with 0 (same UX as real ssh when inner shell dies).
-			const prev = sessionStack.pop()!;
 			authUser = prev.authUser;
-			void flushVfs().then(() => {
-				stdout.write(`logout\n`);
-				process.exit(0);
-			});
-		} else {
-			void flushVfs().then(() => {
-				console.log("");
-				process.exit(0);
-			});
+			void flushVfs();
+			stdout.write("logout\n");
+			process.exit(0);
 		}
 	});
 
@@ -661,11 +671,11 @@ runReadlineShell().catch((error: unknown) => {
 
 // ── Graceful shutdown (process-level) ────────────────────────────────────────
 let _shuttingDown = false;
-async function _gracefulShutdown(signal: string): Promise<void> {
-	if (_shuttingDown) return;
+function _gracefulShutdown(signal: string): void {
+	if (_shuttingDown) { return; }
 	_shuttingDown = true;
 	process.stdout.write(`\n[${signal}] Saving VFS...\n`);
-	try { await virtualShell.vfs.stopAutoFlush(); } catch {}
+	try { virtualShell.vfs.stopAutoFlush(); } catch { /* best-effort flush on shutdown */ }
 	process.exit(0);
 }
 process.on("SIGTERM", () => { void _gracefulShutdown("SIGTERM"); });
