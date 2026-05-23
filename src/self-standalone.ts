@@ -2,18 +2,13 @@ import * as path from "node:path";
 import { basename } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface, type Interface } from "node:readline";
-
+import { buildLoginBanner, getFlag, listPathCompletions, loadHistory, NanoEditor, PacmanGame, readLastLogin, saveHistory, VirtualShell, writeLastLogin, type CommandResult, type PasswordChallenge, type SudoChallenge } from "typescript-virtual-container";
 import { roxifyCommand } from ".";
+
 import { getCommandNames } from "../node_modules/typescript-virtual-container/dist/commands/registry";
 import { applyUserSwitch, makeDefaultEnv, runCommand, userHome } from "../node_modules/typescript-virtual-container/dist/commands/runtime";
-import { NanoEditor } from "../node_modules/typescript-virtual-container/dist/modules/nanoEditor";
-import { PacmanGame } from "../node_modules/typescript-virtual-container/dist/modules/pacmanGame";
-import { buildLoginBanner } from "../node_modules/typescript-virtual-container/dist/modules/SSHMimic/loginBanner";
 import { buildPrompt } from "../node_modules/typescript-virtual-container/dist/modules/SSHMimic/prompt";
-import { VirtualShell } from "../node_modules/typescript-virtual-container/dist/modules/VirtualShell";
-import type { CommandResult, PasswordChallenge, SudoChallenge } from "../node_modules/typescript-virtual-container/dist/types/commands";
-import { getFlag, getOptionString } from "../node_modules/typescript-virtual-container/dist/utils/argv";
-import { listPathCompletions, loadHistory, readLastLogin, saveHistory, writeLastLogin } from "../node_modules/typescript-virtual-container/dist/utils/shellSession";
+import { getOptionString } from "../node_modules/typescript-virtual-container/dist/utils/argv";
 
 // ── CLI args ──────────────────────────────────────────────────────────────────
 
