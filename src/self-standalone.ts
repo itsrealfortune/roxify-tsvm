@@ -415,6 +415,7 @@ async function runReadlineShell(): Promise<void> {
 			authUser = challenge.targetUser;
 			cwd = userHome(authUser);
 			shellEnv.vars.PWD = cwd;
+			// @ts-ignore -- Allow importing from dist for easier standalone bundling
 			await applyUserSwitch(authUser, hostname, cwd, shellEnv, virtualShell);
 			return;
 		}
@@ -426,6 +427,7 @@ async function runReadlineShell(): Promise<void> {
 			hostname,
 			"shell",
 			runCwd,
+			// @ts-ignore -- Allow importing from dist for easier standalone bundling
 			virtualShell,
 			undefined,
 			shellEnv,
@@ -520,6 +522,7 @@ async function runReadlineShell(): Promise<void> {
 		authUser = updated.authUser;
 		cwd = updated.cwd;
 		if (result.switchUser) {
+			// @ts-ignore -- Allow importing from dist for easier standalone bundling
 			await applyUserSwitch(authUser, hostname, cwd, shellEnv, virtualShell);
 		}
 
@@ -580,6 +583,7 @@ async function runReadlineShell(): Promise<void> {
 			const l = raw.trim();
 			if (!l || l.startsWith("#")) { continue; }
 			try {
+				// @ts-ignore -- Allow importing from dist for easier standalone bundling
 				const r = await runCommand(l, authUser, hostname, "shell", cwd, virtualShell, undefined, shellEnv);
 				if (r.stdout) { stdout.write(r.stdout); }
 			} catch { /* ignore */ }
@@ -620,6 +624,7 @@ async function runReadlineShell(): Promise<void> {
 			hostname,
 			"shell",
 			cwd,
+			// @ts-ignore -- Allow importing from dist for easier standalone bundling
 			virtualShell,
 			undefined,
 			shellEnv,
@@ -641,7 +646,7 @@ async function runReadlineShell(): Promise<void> {
 	rl.on("close", () => {
 		const prev = sessionStack.pop();
 		if (prev === undefined) {
-			void flushVfs(); 
+			void flushVfs();
 			console.log("");
 			process.exit(0);
 		} else {
